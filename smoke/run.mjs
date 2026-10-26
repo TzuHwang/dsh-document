@@ -170,10 +170,12 @@ try {
   await openPage(server.url)
   await page.getByText(/^(新会话|New session)$/).first().click()
   const center = page.getByTestId('dsh-editor-center')
+  // The editor frames live in a layer of their own, laid over the center.
+  const frames = page.getByTestId('dsh-editor-frames')
   check('the editor shows in the center for a new session', await eventually(async () => (await center.count()) > 0))
 
   // The visible one: a closing view stays in the page, hidden, until it saved.
-  const engine = center.locator('[data-testid=dsh-document]:visible')
+  const engine = frames.locator('[data-testid=dsh-document]:visible')
   const state = async () => (await engine.count()) > 0 ? engine.getAttribute('data-state') : undefined
   /** The open document's text, asked of the editor page over the engine's own protocol. */
   const documentText = () => page.evaluate(() => new Promise((resolve, reject) => {
@@ -209,7 +211,7 @@ try {
   const sync = () => engine.getAttribute('data-sync')
 
   await opensWithText('sample.docx')
-  check('the core leaves it alone (no status line)', (await center.getByTestId('dsh-editor-status').count()) === 0)
+  check('the core leaves it alone (no status line)', (await frames.getByTestId('dsh-editor-status').count()) === 0)
   check('the editor page is isolated (SharedArrayBuffer available)', await page.frame({ url: /dsh-document\/editor/ })?.evaluate(() => self.crossOriginIsolated) === true)
   await page.screenshot({ path: join(temp, 'docx.png') })
 
@@ -344,7 +346,7 @@ try {
     (await chip.innerText()).includes('blocks.docx:3')), await chip.innerText().catch(() => ''))
 
   await openFromFiles('notes.md')
-  check('a text file still opens in the template\'s text editor', await eventually(async () => (await center.locator('.cm-line').count()) > 2))
+  check('a text file still opens in the template\'s text editor', await eventually(async () => (await frames.locator('.cm-line').count()) > 2))
 
   check('no uncaught page errors', errors.length === 0, errors)
 } catch (error) {
