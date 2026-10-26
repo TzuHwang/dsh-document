@@ -47,12 +47,13 @@ export function apply(ctx: CordisContext): void {
   const t = locale.bind(NS)
   ctx.effect(() => locale.register(NS, { zh, en }), 'dsh-document: dictionaries')
 
-  const documents = new Documents()
+  const sessions = (ctx.sessions as { list: BridgeDeps['sessions'] }).list
+  const documents = new Documents(sessionId => sessions.getSnapshot().byId[sessionId]?.cwd)
   ctx.effect(() => editor.engines.register(createDocumentEngine(files, t, documents.register)), 'dsh-document: document engine')
   ctx.effect(() => startBridge(documents, {
     editor,
     current: (ctx.uiSession as { adapter: { current: BridgeDeps['current'] } }).adapter.current,
-    sessions: (ctx.sessions as { list: BridgeDeps['sessions'] }).list,
+    sessions,
   }), 'dsh-document: AI tools in this page')
 
   // The page in DSH's settings, while the host serves this entry's settings.

@@ -27,10 +27,17 @@ export interface BridgeDeps {
 
 const key = (sessionId: string, path: string): string => `${sessionId}\0${path}`
 
-/** The documents mounted in this page, by session and path. */
+/**
+ * The documents mounted in this page, by session and path. The center keeps a
+ * document while the conversation changes within its workspace, so a session
+ * also reaches a document another session of its workspace opened.
+ */
 export class Documents {
   private readonly open = new Map<string, OpenDocument>()
   private readonly waiters = new Set<() => void>()
+
+  /** `workspaceOf`: a session's workspace root, undefined when unknown. */
+  constructor(private readonly workspaceOf: (sessionId: string) => string | undefined = () => undefined) {}
 
   readonly register: DocumentRegistry = (document) => {
     const id = key(document.sessionId, document.path)
@@ -42,7 +49,14 @@ export class Documents {
   }
 
   get(sessionId: string, path: string): OpenDocument | undefined {
-    return this.open.get(key(sessionId, path))
+    const own = this.open.get(key(sessionId, path))
+    if (own !== undefined) return own
+    const workspace = this.workspaceOf(sessionId)
+    if (workspace === undefined) return undefined
+    for (const document of this.open.values()) {
+      if (document.path === path && this.workspaceOf(document.sessionId) === workspace) return document
+    }
+    return undefined
   }
 
   /** The document once it mounts, or a rejection after `timeoutMs`. */
