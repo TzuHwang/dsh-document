@@ -213,6 +213,22 @@ try {
   check('the editor page is isolated (SharedArrayBuffer available)', await page.frame({ url: /dsh-document\/editor/ })?.evaluate(() => self.crossOriginIsolated) === true)
   await page.screenshot({ path: join(temp, 'docx.png') })
 
+  // ---- input methods: the IME composes over the canvas, its text reaches LibreOffice ----
+  const editorFrame = page.frame({ url: /dsh-document\/editor/ })
+  const imeBox = await engine.locator('iframe').boundingBox()
+  await page.mouse.click(imeBox.x + imeBox.width * 0.4, imeBox.y + imeBox.height * 0.6)
+  check('ime: a click in the document leaves the focus on an editable element, so the IME can turn on', await eventually(() =>
+    editorFrame.evaluate(() => document.activeElement?.hasAttribute('data-dsh-document-ime') === true)))
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('Input.imeSetComposition', { text: 'shuru', selectionStart: 5, selectionEnd: 5 })
+  check('ime: the text being composed shows', await editorFrame.evaluate(() => {
+    const input = document.querySelector('[data-dsh-document-ime]')
+    return input.value === 'shuru' && getComputedStyle(input).opacity === '1'
+  }))
+  await cdp.send('Input.insertText', { text: '輸入法' })
+  check('ime: the composed text is typed at the cursor', await eventually(async () => String(await documentText()).includes('輸入法')), String(await documentText()))
+  await cdp.detach()
+
   // ---- the AI context follows LibreOffice's cursor and selection (M3) ----
   const docBox = await engine.locator('iframe').boundingBox()
   await page.mouse.click(docBox.x + docBox.width * 0.4, docBox.y + docBox.height * 0.6)

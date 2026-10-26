@@ -18,6 +18,7 @@ import {
   type ThreadRequest,
   type WithoutId,
 } from '../protocol.ts'
+import { bridgeInput } from './ime.ts'
 
 /** The part of zetajs's `ZetaHelperMain` used here. */
 interface ZetaHelperMain {
@@ -149,6 +150,7 @@ async function start(): Promise<void> {
   helper.start(() => {
     thread = helper.thrPort
     thread.onmessage = onThread
+    bridgeInput(document.getElementById('qtcanvas') as HTMLCanvasElement)
   })
 }
 

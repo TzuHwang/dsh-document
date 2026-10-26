@@ -31,6 +31,10 @@ files, and the AI reads and edits them with its own tools.
 - LibreOffice's interface is in English: the ZetaOffice CDN build ships only the en-US language
   pack (editing and displaying CJK text works). A self-hosted build with more language packs can
   be configured below.
+- Input methods (Chinese, Japanese, …) work in the editor: LibreOffice's Qt5 WebAssembly port takes
+  only raw keys on its canvas, where the browser turns IMEs off, so a transparent textarea keeps the
+  focus, passes other keys on, and types the composed text into LibreOffice. The composition shows
+  below the last click, not at the text cursor.
 - The AI has two tools. `document_read` returns the document as numbered blocks (paragraphs with
   their style, tables), unsaved changes included. `document_edit` replaces text, inserts and
   deletes paragraphs, sets paragraph styles and bold / italic / underline: in the user's
