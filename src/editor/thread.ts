@@ -189,7 +189,7 @@ function edit(request: Extract<ThreadRequest, { cmd: 'edit' }>): unknown {
   if (operations === undefined) throw new Error('no document is open')
   model.removeModifyListener(modifyListener)
   try {
-    return operations.edit(request.operations)
+    return operations.edit(request.operations, request.track)
   } finally {
     model.addModifyListener(modifyListener)
     operations.invalidate()

@@ -17,8 +17,8 @@ export const zh = {
   'settings.nav': '文档编辑器',
   'settings.title': '文档编辑器',
   'settings.description': '在编辑器中用 LibreOffice 编辑 .doc、.docx 和 .odt 文档。',
-  'settings.confirmEdits': 'AI 修改文档前询问',
-  'settings.confirmEdits.on': 'AI 每次修改文档前都会请你确认。',
+  'settings.confirmEdits': '审阅 AI 的修改',
+  'settings.confirmEdits.on': 'AI 的修改以修订标记显示在文档中，可在“编辑 → 追踪修订 → 管理”中逐条接受或拒绝。',
   'settings.confirmEdits.off': 'AI 直接修改文档；修改会立即显示，可用一次 Ctrl+Z 撤销。',
 }
 
@@ -40,7 +40,7 @@ export const en: typeof zh = {
   'settings.nav': 'Document editor',
   'settings.title': 'Document editor',
   'settings.description': 'Edit .doc, .docx and .odt documents in the editor with LibreOffice.',
-  'settings.confirmEdits': 'Ask before AI edits',
-  'settings.confirmEdits.on': 'The AI asks you before each document edit.',
+  'settings.confirmEdits': 'Review AI edits',
+  'settings.confirmEdits.on': 'The AI\'s edits show as tracked changes; accept or reject each one in Edit → Track Changes → Manage.',
   'settings.confirmEdits.off': 'The AI edits documents directly; edits show at once and one Ctrl+Z undoes each.',
 }

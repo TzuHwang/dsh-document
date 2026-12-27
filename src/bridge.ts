@@ -119,7 +119,7 @@ export function startBridge(documents: Documents, deps: BridgeDeps): () => void 
     try {
       const document = await documentFor(request)
       const { operation } = request
-      const value = operation.kind === 'read' ? await document.read(operation.from, operation.to) : await document.edit(operation.operations)
+      const value = operation.kind === 'read' ? await document.read(operation.from, operation.to) : await document.edit(operation.operations, operation.track)
       reply({ id: request.id, page: from, ok: true, value })
     } catch (error) {
       reply({ id: request.id, page: from, ok: false, error: error instanceof Error ? error.message : String(error) })

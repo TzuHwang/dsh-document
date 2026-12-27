@@ -2,7 +2,9 @@
  * The AI's reads and edits of a Writer document, run in the office thread
  * through UNO. The document body is a sequence of blocks (paragraphs and
  * tables) numbered from 1; an edit is one undo step, so one Ctrl+Z reverts it.
- * The cursor is located in the same numbering, for the AI context.
+ * The cursor is located in the same numbering, for the AI context. An edit
+ * may be recorded as tracked changes, which the user accepts or rejects in
+ * LibreOffice; reads show them inline until then.
  *
  * Every UNO call through zetajs costs on the order of a millisecond, so
  * listing the blocks is linear in the document: the list is kept until the
@@ -138,26 +140,83 @@ export class DocumentOperations {
       }
       return { index, kind: 'table', rows, columns, text: cut(lines.join('\n')) }
     }
-    return { index, kind: 'paragraph', style: String(block.element.getPropertyValue('ParaStyleName')), text: cut(String(block.element.getString())) }
+    const text = this.redlines === undefined ? String(block.element.getString()) : this.markedText(block.element, this.redlines)
+    return { index, kind: 'paragraph', style: String(block.element.getPropertyValue('ParaStyleName')), text: cut(text) }
+  }
+
+  /** Tracked changes awaiting review. */
+  private pending(): number {
+    try {
+      return Number(this.model.getRedlines().getCount())
+    } catch {
+      return 0
+    }
+  }
+
+  /** While a read describes blocks: the tracked change open across paragraphs (undefined when none are pending). */
+  private redlines: { open: 'Insert' | 'Delete' | undefined } | undefined
+
+  /**
+   * A paragraph's text with pending insertions as `[+…+]` and deletions as `[-…-]`, from its
+   * portions (slower than `getString`, so only while changes are pending). A change spanning
+   * paragraphs is closed at each paragraph's end and opened again in the next.
+   */
+  private markedText(paragraph: any, state: { open: 'Insert' | 'Delete' | undefined }): string {
+    const mark = { Insert: ['[+', '+]'], Delete: ['[-', '-]'] } as const
+    let text = state.open === undefined ? '' : mark[state.open][0]
+    const portions = paragraph.createEnumeration()
+    while (portions.hasMoreElements()) {
+      const portion = portions.nextElement()
+      if (String(portion.getPropertyValue('TextPortionType')) !== 'Redline') {
+        text += String(portion.getString())
+        continue
+      }
+      const kind = String(portion.getPropertyValue('RedlineType'))
+      if (kind !== 'Insert' && kind !== 'Delete') continue
+      if (portion.getPropertyValue('IsCollapsed') === true) continue
+      if (portion.getPropertyValue('IsStart') === true) {
+        text += mark[kind][0]
+        state.open = kind
+      } else {
+        text += mark[kind][1]
+        state.open = undefined
+      }
+    }
+    if (state.open !== undefined) text += mark[state.open][1]
+    // A change that only takes the paragraph break leaves an empty pair.
+    return text.replace(/\[\+\+\]|\[--\]/g, '')
   }
 
   read(from: number | undefined, to: number | undefined): DocumentRead {
     const blocks = this.blocks()
     const total = blocks.length
-    if (total === 0) return { total, blocks: [] }
+    const pending = this.pending()
+    if (total === 0) return { total, blocks: [], pending }
     const first = from ?? 1
     const last = Math.min(to ?? first + DEFAULT_READ_BLOCKS - 1, total)
-    return { total, blocks: this.range(blocks, first, last).map((block, offset) => this.describe(block, first + offset)) }
+    this.redlines = pending > 0 ? { open: undefined } : undefined
+    try {
+      return { total, blocks: this.range(blocks, first, last).map((block, offset) => this.describe(block, first + offset)), pending }
+    } finally {
+      this.redlines = undefined
+    }
   }
 
   /**
    * Apply `operations` in order as one undo step: all or nothing. When one
    * fails, those before it are undone and the error names the failing one.
+   * With `track`, the changes are recorded as tracked changes (and shown), for
+   * the user to accept or reject one by one; recording is then set back as it was.
    */
-  edit(operations: readonly EditOperation[]): EditResult {
+  edit(operations: readonly EditOperation[], track: boolean): EditResult {
     if (operations.length === 0) throw new Error('no operations')
     const undo = this.model.getUndoManager()
     const applied: string[] = []
+    const recording = this.model.getPropertyValue('RecordChanges') === true
+    if (track) {
+      this.model.setPropertyValue('RecordChanges', true)
+      this.model.setPropertyValue('ShowChanges', true)
+    }
     // No repaint per change: the view updates once, at the end.
     this.model.lockControllers()
     undo.enterUndoContext('AI edit')
@@ -171,12 +230,14 @@ export class DocumentOperations {
       if (applied.length > 0) undo.undo()
       this.invalidate()
       this.model.unlockControllers()
+      if (track) this.model.setPropertyValue('RecordChanges', recording)
       const reason = error instanceof Error ? error.message : String(error)
       throw new Error(`operation ${applied.length + 1} (${operations[applied.length]?.op}) failed, nothing was changed: ${reason}`)
     }
     undo.leaveUndoContext()
     this.model.unlockControllers()
-    return { applied, total: this.blocks().length }
+    if (track) this.model.setPropertyValue('RecordChanges', recording)
+    return { applied, total: this.blocks().length, pending: this.pending() }
   }
 
   private apply(operation: EditOperation): string {

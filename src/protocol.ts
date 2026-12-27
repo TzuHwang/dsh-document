@@ -59,7 +59,8 @@ export const AGENT_REPLY_ROUTE = '/dsh-document/agent/reply'
 
 export type AgentOperation =
   | { readonly kind: 'read'; readonly from?: number | undefined; readonly to?: number | undefined }
-  | { readonly kind: 'edit'; readonly operations: readonly EditOperation[] }
+  /** `track`: record the edit as tracked changes, for the user to accept or reject. */
+  | { readonly kind: 'edit'; readonly operations: readonly EditOperation[]; readonly track: boolean }
 
 /** One AI tool call for a document of a session, sent to every open DSH page. */
 export interface AgentRequest {
@@ -113,8 +114,8 @@ export type Request =
   | { readonly type: 'getSelection'; readonly id: number }
   /** The document's blocks `from`–`to` (1-based, inclusive); the reply's value is a {@link DocumentRead}. */
   | { readonly type: 'read'; readonly id: number; readonly from?: number | undefined; readonly to?: number | undefined }
-  /** Apply operations as one undo step; the reply's value is an {@link EditResult}. */
-  | { readonly type: 'edit'; readonly id: number; readonly operations: readonly EditOperation[] }
+  /** Apply operations as one undo step (as tracked changes with `track`); the reply's value is an {@link EditResult}. */
+  | { readonly type: 'edit'; readonly id: number; readonly operations: readonly EditOperation[]; readonly track: boolean }
 
 // ---- the AI's view of a document ----
 
@@ -130,6 +131,8 @@ export interface DocumentRead {
   /** Blocks in the whole document. */
   readonly total: number
   readonly blocks: readonly DocumentBlock[]
+  /** Tracked changes awaiting the user's review; their text shows as `[-deleted-]` and `[+inserted+]`. */
+  readonly pending: number
 }
 
 /**
@@ -157,6 +160,8 @@ export interface EditResult {
   readonly applied: readonly string[]
   /** Blocks in the document afterwards. */
   readonly total: number
+  /** Tracked changes awaiting the user's review afterwards. */
+  readonly pending: number
 }
 
 /**
@@ -210,7 +215,7 @@ export type ThreadRequest =
   | { readonly cmd: 'isModified'; readonly id: number }
   | { readonly cmd: 'getSelection'; readonly id: number }
   | { readonly cmd: 'read'; readonly id: number; readonly from?: number | undefined; readonly to?: number | undefined }
-  | { readonly cmd: 'edit'; readonly id: number; readonly operations: readonly EditOperation[] }
+  | { readonly cmd: 'edit'; readonly id: number; readonly operations: readonly EditOperation[]; readonly track: boolean }
 
 export type ThreadMessage =
   | { readonly id: number; readonly ok: true; readonly value?: unknown }

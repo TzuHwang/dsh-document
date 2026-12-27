@@ -33,7 +33,7 @@ export const inject = ['webServer', 'connection', 'fs', 'sessions', 'sandboxPoli
 
 /**
  * Where the editor page loads LibreOffice and its helpers from (point them at
- * your own copies to pin or self-host), and whether the AI's edits ask first.
+ * your own copies to pin or self-host), and whether the AI's edits are tracked changes for review.
  */
 export interface Config extends EditorConfig {
   /** Volatile: the settings page changes it while DSH runs; read with `.get()`. */
@@ -48,7 +48,7 @@ export const Config = z.object({
   cjkFontUrl: z.string().default('https://cdn.jsdelivr.net/gh/notofonts/noto-cjk@Sans2.004/Sans/SubsetOTF/TC/NotoSansTC-Regular.otf')
     .description('A CJK font installed into LibreOffice before it starts; empty for none.'),
   confirmEdits: z.boolean().default(true)
-    .description('Ask the user before each document edit by the AI.')
+    .description('Record the AI\'s document edits as tracked changes, for the user to accept or reject one by one.')
     .volatile(),
 })
 

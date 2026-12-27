@@ -23,7 +23,7 @@ export interface OpenDocument {
   readonly ready: Promise<void>
   read(from: number | undefined, to: number | undefined): Promise<DocumentRead>
   /** Edit as one undo step, then save; `saved` says whether the file now has it. */
-  edit(operations: readonly EditOperation[]): Promise<EditResult & { readonly saved: boolean; readonly status: string }>
+  edit(operations: readonly EditOperation[], track: boolean): Promise<EditResult & { readonly saved: boolean; readonly status: string }>
 }
 
 /** Where mounted documents announce themselves; returns the function that withdraws one. */
@@ -294,8 +294,8 @@ export function createDocumentEngine(files: WorkspaceFiles, t: Translate, regist
         path: binding.path,
         ready,
         read: async (from, to) => request({ type: 'read', from, to }) as Promise<DocumentRead>,
-        edit: async (operations) => {
-          const result = await request({ type: 'edit', operations }) as EditResult
+        edit: async (operations, track) => {
+          const result = await request({ type: 'edit', operations, track }) as EditResult
           // The AI reads files from disk too: the edit goes there now, not after the autosave pause.
           await saveNow()
           return { ...result, saved: sync.status.kind === 'clean', status: sync.status.kind }

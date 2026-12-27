@@ -307,11 +307,14 @@ try {
 
   await sendFromChat('TRIGGER_DOC_EDIT')
   const allow = chat.getByRole('button', { name: /^(允许一次|Allow once)$/ })
-  check('tools: an edit asks the user first (the default)', await eventually(async () => (await allow.count()) > 0, 30_000))
-  await allow.first().click()
   check('tools: the edit shows in the editor', await eventually(async () => String(await documentText()).includes('Rewritten by the AI'), 30_000))
+  check('tools: by default it is tracked changes for the user to review, without a prompt', await eventually(() =>
+    toolResult('as tracked changes') && toolResult('awaiting review')) && (await allow.count()) === 0, userTurns(llm.requests).at(-1))
   check('tools: it is saved to the file', await eventually(() => diskText('sample.docx').includes('Rewritten by the AI'), 20_000), diskText('sample.docx'))
-  check('tools: the AI is told what changed', await eventually(() => toolResult('Edited sample.docx as one undo step')), userTurns(llm.requests).at(-1))
+  check('tools: the AI is told what changed', await eventually(() => toolResult('replaced 1 occurrence(s) of')), userTurns(llm.requests).at(-1))
+  await sendFromChat('TRIGGER_DOC_READ')
+  check('tools: document_read shows the pending changes inline', await eventually(() =>
+    toolResult('[-Second paragraph-]') && toolResult('[+Rewritten by the AI+]') && toolResult('tracked change(s) await'), 30_000), userTurns(llm.requests).at(-1))
   const undoBox = await engine.locator('iframe').boundingBox()
   await page.mouse.click(undoBox.x + undoBox.width * 0.4, undoBox.y + undoBox.height * 0.6)
   await page.keyboard.press('Control+z')
@@ -323,7 +326,7 @@ try {
   await page.getByText(/^(设置|Settings)$/).last().click()
   await page.getByText(/^(文档编辑器|Document editor)$/).first().click()
   const confirmSwitch = page.getByTestId('dsh-document-settings-confirm').getByRole('switch')
-  check('settings: a Document editor page asks before AI edits by default', await eventually(async () => (await confirmSwitch.getAttribute('aria-checked')) === 'true'))
+  check('settings: a Document editor page reviews AI edits by default', await eventually(async () => (await confirmSwitch.getAttribute('aria-checked')) === 'true'))
   await confirmSwitch.click()
   check('settings: turning it off saves to the profile', await eventually(() =>
     /confirmEdits: false/.test(readFileSync(join(home, 'profiles', 'smoke', 'cordis.patch.yml'), 'utf8'))))
@@ -331,7 +334,7 @@ try {
   await sendFromChat('TRIGGER_DOC_EDIT_CLOSED')
   check('tools: editing a document that is not open opens it in the center', await eventually(async () =>
     (await center.locator('[role=tab]').allInnerTexts()).some(text => text.includes('sample.odt')), 30_000))
-  check('tools: and edits and saves it, without asking once the setting is off', await eventually(() =>
+  check('tools: and edits and saves it directly once the setting is off', await eventually(() =>
     diskText('sample.odt').includes('Added by the AI'), 60_000) && (await allow.count()) === 0, diskText('sample.odt'))
 
   // ---- block numbers: the AI context and the tools count the same blocks ----

@@ -2,6 +2,7 @@
  * The AI's document tools. Both run in the user's LibreOffice, in the DSH page
  * that shows the session (opened in the center when needed), through the
  * agent channel: edits show live, are one undo step, and are saved to the file.
+ * While the setting says so, edits are tracked changes the user reviews in the editor.
  */
 import { relative, sep } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -23,7 +24,6 @@ export interface ToolsHost {
   }
   sandboxPolicy: { workspaceRoot: string }
   tools: { register(tool: unknown): () => void }
-  on(event: 'tools/pre-execute', listener: (exec: ToolCall, next: () => Promise<unknown>) => Promise<unknown>): () => void
   effect(factory: () => () => void, label?: string): () => void
 }
 
@@ -62,6 +62,7 @@ function formatRead(path: string, read: DocumentRead): string {
   const first = read.blocks[0]?.index ?? 1
   const last = read.blocks.at(-1)?.index ?? first
   const lines = [`${path}: ${read.total} block(s); showing ${first}–${last}.`]
+  if (read.pending > 0) lines.push(`${read.pending} tracked change(s) await the user's review: [-text-] is a pending deletion, [+text+] a pending insertion.`)
   for (const block of read.blocks) {
     const body = block.text.replace(/\n/g, '\n    ')
     lines.push(block.kind === 'table'
@@ -89,6 +90,7 @@ export function registerTools(host: ToolsHost, channel: AgentChannel, confirmEdi
       'Read a Word or OpenDocument text document (.doc, .docx, .odt) as the user\'s editor has it, unsaved changes included.',
       'The body is a list of numbered blocks: paragraphs (with their paragraph style, e.g. "Heading 1") and tables.',
       'Use the block numbers with document_edit. Opens the document in the user\'s editor if it is not open.',
+      'Tracked changes the user has not reviewed yet show inline as [-deleted-] and [+inserted+].',
       'Prefer this over reading the file with other tools: they cannot see unsaved changes and cannot read .doc.',
     ].join(' '),
     parameters: {
@@ -113,6 +115,7 @@ export function registerTools(host: ToolsHost, channel: AgentChannel, confirmEdi
       'Block numbers refer to the document as each operation runs: an insert or delete shifts later blocks, so edit from the end backwards.',
       'Paragraph styles take their internal English names as document_read shows them (e.g. "Standard", "Text body", "Heading 1").',
       'The document is saved to its file, in its own format, afterwards.',
+      'The edits may be recorded as tracked changes, which the user accepts or rejects one by one; the result says so.',
     ].join(' '),
     parameters: {
       path: { type: 'string', required: true, description: 'The document, relative to the workspace or absolute.' },
@@ -187,28 +190,15 @@ export function registerTools(host: ToolsHost, channel: AgentChannel, confirmEdi
       const call = exec as unknown as ToolCall
       const target = await documentPath(host, call, args.path)
       const operations = args.operations as unknown as EditOperation[]
-      const result = await channel.call(target.sessionId, target.path, { kind: 'edit', operations }, CALL_TIMEOUT_MS, call.signal).catch((error: unknown) => { throw explain(error) }) as EditResult
+      const track = confirmEdits()
+      const result = await channel.call(target.sessionId, target.path, { kind: 'edit', operations, track }, CALL_TIMEOUT_MS, call.signal).catch((error: unknown) => { throw explain(error) }) as EditResult
       return [
-        `Edited ${target.path} as one undo step, and saved it:`,
+        track
+          ? `Edited ${target.path} as tracked changes, as one undo step, and saved it. The user reviews them in the editor and accepts or rejects each one:`
+          : `Edited ${target.path} as one undo step, and saved it:`,
         ...result.applied.map(line => `- ${line}`),
-        `The document now has ${result.total} block(s).`,
+        `The document now has ${result.total} block(s)${result.pending > 0 ? `, with ${result.pending} tracked change(s) awaiting review` : ''}.`,
       ].join('\n')
     },
   })), 'dsh-document: document_edit')
-
-  // Ask the user before each edit, while the setting says so.
-  host.effect(() => host.on('tools/pre-execute', async (call, next) => {
-    if (call.name !== 'document_edit' || !confirmEdits()) return next()
-    const args = call.arguments as { path?: unknown; operations?: unknown }
-    const path = typeof args.path === 'string' ? args.path : '?'
-    const count = Array.isArray(args.operations) ? args.operations.length : 0
-    return {
-      kind: 'ask',
-      reason: `document_edit: ${count} operation(s) on ${path}`,
-      displayReason: {
-        en: `The AI wants to edit ${path} (${count} change(s)).`,
-        zh: `AI 想要修改 ${path}（${count} 项更改）。`,
-      },
-    }
-  }), 'dsh-document: confirm edits')
 }

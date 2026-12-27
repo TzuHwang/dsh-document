@@ -42,7 +42,7 @@ files, and the AI reads and edits them with its own tools.
   nothing, then saved to the file. A document that is not open opens in the center first. The
   tools need the session open in DSH in the browser with Editor mode on; the host reaches the page
   through a server-sent-events stream of its own.
-- Settings → Document editor: ask before each AI edit (on by default).
+- Settings → Document editor: review AI edits (on by default). The AI's edits are recorded as tracked changes: accept or reject each one in LibreOffice (Edit → Track Changes → Manage, or right-click a change).
 
 Requirements: the DSH web app in a Chromium browser (Chrome or Edge; `Document-Isolation-Policy`
 is Chromium-only), and network access to the CDNs on first use.
@@ -58,7 +58,7 @@ LibreOffice from. Point them at your own copies to pin versions or work offline:
     zetaofficeUrl: https://cdn.zetaoffice.net/zetaoffice_latest/   # soffice.js / .wasm / .data
     zetajsUrl: https://cdn.jsdelivr.net/npm/zetajs@1.2.0/source/
     cjkFontUrl: https://cdn.jsdelivr.net/gh/notofonts/noto-cjk@Sans2.004/Sans/SubsetOTF/TC/NotoSansTC-Regular.otf   # '' for none
-    confirmEdits: true   # ask before each AI edit (Settings → Document editor changes it at once)
+    confirmEdits: true   # AI edits are tracked changes to review (Settings → Document editor changes it at once)
 ```
 
 The ZetaOffice CDN publishes only `zetaoffice_latest`, so by default LibreOffice updates with it.
