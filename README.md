@@ -3,7 +3,8 @@
 A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) plugin: edit `.doc`,
 `.docx` and `.odt` with LibreOffice's own editor (menus, toolbars, sidebar, dialogs) in the center
 of DSH, with the AI chat beside it. Built on
-[dsh-editor-template](https://github.com/TzuHwang/dsh-editor-template).
+[dsh-editor-template](https://github.com/TzuHwang/dsh-editor-template). Built against
+`@deepseek-ai/dsh` **0.3.0-rc.5**; DSH 0.2 is not supported.
 
 **Status: early development.** Documents open in LibreOffice in the center, save back to their
 files, and the AI reads and edits them with its own tools.
@@ -65,7 +66,7 @@ The ZetaOffice CDN publishes only `zetaoffice_latest`, so by default LibreOffice
 
 ## Develop
 
-`@dsh-editor/core` (types only) comes from the template's release, `v0.1.0-dist`
+`@dsh-editor/core` (types only) comes from the template's release, `v0.2.0-dist`
 (`package.json#dshEditor.release`). The smoke test, the test site and `dev:patch` install the
 template's packages from a checkout of
 [dsh-editor-template](https://github.com/TzuHwang/dsh-editor-template) next to this repository

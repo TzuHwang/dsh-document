@@ -3,7 +3,7 @@
  * like DSH's own pages and the template's Editor mode page. Values are this
  * entry's volatile config, written through its config form; they apply at once.
  */
-import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { Translate } from '@dsh-editor/core'
 import { useEffect, useState } from 'react'
 
