@@ -5,13 +5,15 @@
  * The page is sent with `Document-Isolation-Policy: isolate-and-credentialless`,
  * which isolates that one document: LibreOffice (WebAssembly with threads)
  * gets `SharedArrayBuffer` while DSH's page stays unisolated. Routes follow
- * DSH's open-in-app pattern: registered on `ctx.webServer`, admitted only for
- * requests `ctx.connection` accepts. Saves are confined to the session's
- * workspace and guarded by the version the engine read (see write-bytes.ts).
+ * DSH's open-in-app pattern: registered on `ctx.webServer`, authenticated by DSH
+ * before the handler runs (`auth: 'required'`), and served only to the owner, not
+ * to other peers DSH may admit. Saves are confined to the session's workspace and
+ * guarded by the version the engine read (see write-bytes.ts).
  */
 import { readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import z from '@deepseek-ai/schemastery'
+import type { WebServer } from '@dsh-editor/core'
 import { AgentChannel } from './agent-channel.ts'
 import {
   AGENT_REPLY_ROUTE,
@@ -29,7 +31,7 @@ import { registerTools, type FsTarget, type ToolsHost } from './tools.ts'
 import { StaleVersionError, replaceBytes } from './write-bytes.ts'
 
 export const name = 'dsh-document'
-export const inject = ['webServer', 'connection', 'fs', 'sessions', 'sandboxPolicy', 'tools']
+export const inject = ['webServer', 'fs', 'sessions', 'sandboxPolicy', 'tools']
 
 /**
  * Where the editor page loads LibreOffice and its helpers from (point them at
@@ -56,8 +58,7 @@ export const Config = z.object({
 interface HostContext extends ToolsHost {
   effect(factory: () => () => void, label?: string): () => void
   get(name: string): unknown
-  webServer: { register(route: { kind: 'exact'; path: string; handler: (req: IncomingMessage, res: ServerResponse) => Promise<void> }): () => void }
-  connection: { requestRejection(request: { readonly headers: IncomingMessage['headers'] }): 401 | 403 | undefined }
+  webServer: WebServer
   fs: {
     resolve(path: string, options?: { cwd?: string }): Promise<FsTarget>
     contains(parent: FsTarget, child: FsTarget): boolean
@@ -152,15 +153,15 @@ function editorPage(config: EditorConfig): string {
 }
 
 export function apply(ctx: HostContext, config: Config): void {
-  /** A route admitted only for requests DSH's connection accepts. */
+  /** A route DSH authenticates, served only to the owner. */
   const register = (path: string, handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>): void => {
     ctx.effect(() => ctx.webServer.register({
       kind: 'exact',
+      auth: 'required',
       path,
-      handler: async (req, res) => {
-        const rejection = ctx.connection.requestRejection(req)
-        if (rejection !== undefined) {
-          res.statusCode = rejection
+      handler: async (req, res, peer) => {
+        if (peer?.principal.kind !== 'owner') {
+          res.statusCode = 403
           res.end()
           return
         }

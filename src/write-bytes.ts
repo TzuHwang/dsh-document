@@ -1,12 +1,13 @@
 /**
  * Host-side bytes write behind the save route (`WRITE_ROUTE` in protocol.ts).
  *
- * DSH 0.2's `FileSystem` writes only text (`writeText`), so bytes are written
- * with Node's fs, guarded like a `replaceIfVersion` text write: the version is
- * checked through DSH's fs right before an atomic replace (a fresh sibling
- * renamed over the target), and the new version is read back through DSH's fs,
- * so it matches what the workspace watcher reports. The local backend's version
- * includes the inode, so every replace yields a new version.
+ * Written when DSH's `FileSystem` wrote only text (`writeText`; 0.3 adds
+ * `writeBytes`, not used yet): bytes are written with Node's fs, guarded like a
+ * `replaceIfVersion` text write: the version is checked through DSH's fs right
+ * before an atomic replace (a fresh sibling renamed over the target), and the new
+ * version is read back through DSH's fs, so it matches what the workspace watcher
+ * reports. The local backend's version includes the inode, so every replace
+ * yields a new version.
  *
  * Unlike `writeText`, the check and the replace are two steps: a write landing
  * between them is overwritten. The window is the time one rename takes.

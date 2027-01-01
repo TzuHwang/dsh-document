@@ -167,6 +167,11 @@ try {
   page.on('pageerror', error => errors.push(error.message))
 
   server = await boot()
+  // These routes write files and reach the user's documents: no credentials, no access.
+  for (const [route, method] of [['editor', 'GET'], ['write', 'POST'], ['agent', 'GET'], ['agent/reply', 'POST']]) {
+    const { status } = await fetch(new URL(`/dsh-document/${route}`, server.url), { method, ...method === 'POST' ? { body: '{}' } : {} })
+    check(`a request without credentials is refused: ${route}`, status === 401 || status === 403, status)
+  }
   await openPage(server.url)
   await page.getByText(/^(新会话|New session)$/).first().click()
   const center = page.getByTestId('dsh-editor-center')
@@ -323,8 +328,10 @@ try {
     return text.includes('Second paragraph') && !text.includes('Rewritten by the AI')
   }))
 
-  await page.getByText(/^(设置|Settings)$/).last().click()
-  await page.getByText(/^(文档编辑器|Document editor)$/).first().click()
+  // Settings is in the More menu at the foot of DSH's sidebar.
+  await page.getByText(/^(更多|More)$/).last().click()
+  await page.getByRole('menuitem', { name: /^(设置|Settings)/ }).click()
+  await page.locator('[data-shortcut-modal="settings"] nav button').filter({ hasText: /^(文档编辑器|Document editor)$/ }).click()
   const confirmSwitch = page.getByTestId('dsh-document-settings-confirm').getByRole('switch')
   check('settings: a Document editor page reviews AI edits by default', await eventually(async () => (await confirmSwitch.getAttribute('aria-checked')) === 'true'))
   await confirmSwitch.click()
