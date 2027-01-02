@@ -11,6 +11,8 @@ import { AGENT_REPLY_ROUTE, AGENT_ROUTE, type AgentReply, type AgentRequest } fr
 
 /** Opening a document may start LibreOffice first (a download the first time). */
 const OPEN_TIMEOUT_MS = 150_000
+/** Pauses before reopening a refused agent stream: doubling, up to the last. */
+const RECONNECT_MS = [5_000, 60_000] as const
 
 interface Observable<T> {
   getSnapshot(): T
@@ -21,72 +23,85 @@ export interface BridgeDeps {
   readonly editor: EditorService
   /** DSH's selected session (`ctx.uiSession.adapter.current`). */
   readonly current: Observable<{ readonly key: string | undefined }>
-  /** Session workspaces (`ctx.sessions.list`), for the editor's tab scope. */
+  /** DSH's session list (`ctx.sessions.list`); `cwd` stays the original project when a session moves. */
   readonly sessions: Observable<{ readonly byId: Readonly<Record<string, { readonly cwd?: string } | undefined>> }>
 }
 
-const key = (sessionId: string, path: string): string => `${sessionId}\0${path}`
-
 /**
- * The documents mounted in this page, by session and path. The center keeps a
- * document while the conversation changes within its workspace, so a session
- * also reaches a document another session of its workspace opened.
+ * The documents mounted in this page. The center keeps a document while the
+ * conversation changes within its workspace, so a session also reaches one
+ * another session opened. They are told apart by file, not by path: sessions
+ * of one project may work in different directories.
  */
 export class Documents {
-  private readonly open = new Map<string, OpenDocument>()
-  private readonly waiters = new Set<() => void>()
-
-  /** `workspaceOf`: a session's workspace root, undefined when unknown. */
-  constructor(private readonly workspaceOf: (sessionId: string) => string | undefined = () => undefined) {}
+  private readonly open = new Set<OpenDocument>()
+  private readonly listeners = new Set<() => void>()
 
   readonly register: DocumentRegistry = (document) => {
-    const id = key(document.sessionId, document.path)
-    this.open.set(id, document)
-    for (const wake of this.waiters) wake()
-    return () => {
-      if (this.open.get(id) === document) this.open.delete(id)
-    }
+    this.open.add(document)
+    for (const listener of [...this.listeners]) listener()
+    return () => { this.open.delete(document) }
   }
 
-  get(sessionId: string, path: string): OpenDocument | undefined {
-    const own = this.open.get(key(sessionId, path))
-    if (own !== undefined) return own
-    const workspace = this.workspaceOf(sessionId)
-    if (workspace === undefined) return undefined
-    for (const document of this.open.values()) {
-      if (document.path === path && this.workspaceOf(document.sessionId) === workspace) return document
-    }
-    return undefined
+  get(file: string): OpenDocument | undefined {
+    return this.find(document => document.file === file)
   }
 
-  /** The document once it mounts, or a rejection after `timeoutMs`. */
-  waitFor(sessionId: string, path: string, timeoutMs: number): Promise<OpenDocument> {
-    const found = this.get(sessionId, path)
-    if (found !== undefined) return Promise.resolve(found)
+  find(matches: (document: OpenDocument) => boolean): OpenDocument | undefined {
+    return [...this.open].find(matches)
+  }
+
+  /** The first value `probe` returns as documents mount; rejects when it throws, or with `timeout` after `timeoutMs`. */
+  until<T>(probe: () => T | undefined, timeoutMs: number, timeout: string): Promise<T> {
     return new Promise((resolve, reject) => {
-      const wake = (): void => {
-        const document = this.get(sessionId, path)
-        if (document === undefined) return
-        done()
-        resolve(document)
-      }
-      const timer = setTimeout(() => {
-        done()
-        reject(new Error(`${path} did not open in the editor in time`))
-      }, timeoutMs)
-      const done = (): void => {
+      const settle = (finish: () => void): void => {
         clearTimeout(timer)
-        this.waiters.delete(wake)
+        this.listeners.delete(check)
+        finish()
       }
-      this.waiters.add(wake)
+      const check = (): void => {
+        try {
+          const value = probe()
+          if (value !== undefined) settle(() => resolve(value))
+        } catch (error) {
+          settle(() => reject(error))
+        }
+      }
+      const timer = setTimeout(() => settle(() => reject(new Error(timeout))), timeoutMs)
+      this.listeners.add(check)
+      check()
     })
   }
+}
+
+/** The document for `request`, opened in the center when it is not. */
+export async function documentFor(documents: Documents, { editor, sessions }: Pick<BridgeDeps, 'editor' | 'sessions'>, request: AgentRequest): Promise<OpenDocument> {
+  const { path, file } = request
+  // The layout keys its tabs by the original project (`cwd`); another key would open a tab it does not show.
+  const scopeKeyOf = (sessionId: string): string | null => editor.scopeKey(sessionId, sessions.getSnapshot().byId[sessionId]?.cwd)
+  const scopeKey = scopeKeyOf(request.sessionId)
+  /** The mounted document. Throws when its tab holds another file: one of before the session moved, or of a session elsewhere. */
+  const probe = (): OpenDocument | undefined => {
+    const document = documents.get(file)
+    if (document === undefined && documents.find(other => other.path === path && scopeKeyOf(other.sessionId) === scopeKey) !== undefined) {
+      throw new Error(`the editor has ${path} of another directory open in its place; ask the user to close that tab first`)
+    }
+    return document
+  }
+  const mounted = probe()
+  // An edit shows: bring its tab forward (a kept tab may be hidden).
+  if (scopeKey !== null && (mounted === undefined || request.operation.kind === 'edit')) editor.viewState.openTab(scopeKey, mounted?.path ?? path)
+  const document = mounted ?? await documents.until(probe, OPEN_TIMEOUT_MS, `${path} did not open in the editor in time`)
+  await document.ready
+  return document
 }
 
 export function startBridge(documents: Documents, deps: BridgeDeps): () => void {
   const { editor } = deps
   let page: string | undefined
-  const events = new EventSource(AGENT_ROUTE.slice(1))
+  let events: EventSource
+  let reconnect: ReturnType<typeof setTimeout> | undefined
+  let pause: number = RECONNECT_MS[0]
 
   const reply = (body: AgentReply): void => {
     void fetch(AGENT_REPLY_ROUTE.slice(1), {
@@ -98,18 +113,6 @@ export function startBridge(documents: Documents, deps: BridgeDeps): () => void 
     })
   }
 
-  /** The document for `request`, opened in the center when it is not. */
-  const documentFor = async (request: AgentRequest): Promise<OpenDocument> => {
-    const workspaceRoot = deps.sessions.getSnapshot().byId[request.sessionId]?.cwd
-    const scopeKey = editor.scopeKey(request.sessionId, workspaceRoot)
-    const mounted = documents.get(request.sessionId, request.path)
-    // An edit shows: bring its tab forward (a kept tab may be hidden).
-    if (scopeKey !== null && (mounted === undefined || request.operation.kind === 'edit')) editor.viewState.openTab(scopeKey, request.path)
-    const document = mounted ?? await documents.waitFor(request.sessionId, request.path, OPEN_TIMEOUT_MS)
-    await document.ready
-    return document
-  }
-
   const handle = async (request: AgentRequest, from: string): Promise<void> => {
     const shown = editor.settings.getSnapshot()?.enabled === true && deps.current.getSnapshot().key === request.sessionId
     if (!shown) {
@@ -117,7 +120,7 @@ export function startBridge(documents: Documents, deps: BridgeDeps): () => void 
       return
     }
     try {
-      const document = await documentFor(request)
+      const document = await documentFor(documents, deps, request)
       const { operation } = request
       const value = operation.kind === 'read' ? await document.read(operation.from, operation.to) : await document.edit(operation.operations, operation.track)
       reply({ id: request.id, page: from, ok: true, value })
@@ -126,16 +129,33 @@ export function startBridge(documents: Documents, deps: BridgeDeps): () => void 
     }
   }
 
-  events.addEventListener('page', (event) => { page = (event as MessageEvent<string>).data })
-  events.onmessage = (event: MessageEvent<string>) => {
-    if (page === undefined) return
-    let request: AgentRequest
-    try {
-      request = JSON.parse(event.data) as AgentRequest
-    } catch {
-      return
+  const connect = (): void => {
+    events = new EventSource(AGENT_ROUTE.slice(1))
+    events.addEventListener('page', (event) => {
+      page = (event as MessageEvent<string>).data
+      pause = RECONNECT_MS[0]
+    })
+    events.onmessage = (event: MessageEvent<string>) => {
+      if (page === undefined) return
+      let request: AgentRequest
+      try {
+        request = JSON.parse(event.data) as AgentRequest
+      } catch {
+        return
+      }
+      void handle(request, page)
     }
-    void handle(request, page)
+    // The browser reconnects a dropped stream, but gives up on a refused one (the login
+    // ended): the user may sign in again from another tab.
+    events.onerror = () => {
+      if (events.readyState !== EventSource.CLOSED) return
+      reconnect = setTimeout(connect, pause)
+      pause = Math.min(pause * 2, RECONNECT_MS[1])
+    }
   }
-  return () => events.close()
+  connect()
+  return () => {
+    clearTimeout(reconnect)
+    events.close()
+  }
 }

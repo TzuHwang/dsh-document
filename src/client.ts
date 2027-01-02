@@ -48,7 +48,7 @@ export function apply(ctx: CordisContext): void {
   ctx.effect(() => locale.register(NS, { zh, en }), 'dsh-document: dictionaries')
 
   const sessions = (ctx.sessions as { list: BridgeDeps['sessions'] }).list
-  const documents = new Documents(sessionId => sessions.getSnapshot().byId[sessionId]?.cwd)
+  const documents = new Documents()
   ctx.effect(() => editor.engines.register(createDocumentEngine(files, t, documents.register)), 'dsh-document: document engine')
   ctx.effect(() => startBridge(documents, {
     editor,

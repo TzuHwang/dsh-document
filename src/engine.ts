@@ -10,7 +10,7 @@
  * prompt while changes are pending.
  */
 import type { SelfManagedEngine, Translate } from '@dsh-editor/core'
-import { fileIO, watchFile, type WorkspaceFiles } from './file-io.ts'
+import { fileIO, locateFile, watchFile, type WorkspaceFiles } from './file-io.ts'
 import { CHANNEL, EDITOR_ROUTE, isEnvelope, type DocumentRead, type EditOperation, type EditResult, type Envelope, type FromEditor, type Request, type SelectionReport, type WithoutId } from './protocol.ts'
 import { FileSync, type SyncStatus } from './sync.ts'
 
@@ -19,6 +19,8 @@ export interface OpenDocument {
   readonly sessionId: string
   /** Workspace-relative, as the session's file addresses carry it. */
   readonly path: string
+  /** The file it was opened from, absolute. */
+  readonly file: string
   /** Settles when LibreOffice shows the document; rejects when it cannot. */
   readonly ready: Promise<void>
   read(from: number | undefined, to: number | undefined): Promise<DocumentRead>
@@ -136,8 +138,8 @@ export function createDocumentEngine(files: WorkspaceFiles, t: Translate, regist
 
       // ---- the file ----
 
-      const file = { sessionId: binding.sessionId, path: binding.path }
-      const sync = new FileSync(fileIO(files, file), { debounceMs: AUTOSAVE_MS })
+      const located = locateFile(binding.sessionId, binding.path)
+      const sync = new FileSync(fileIO(files, located), { debounceMs: AUTOSAVE_MS })
       const watcher = new AbortController()
       const loaded = sync.load()
 
@@ -155,7 +157,8 @@ export function createDocumentEngine(files: WorkspaceFiles, t: Translate, regist
           // The editor is gone; go by what is known.
         }
       }
-      void loaded.then(() => {
+      void loaded.then(async () => {
+        const file = await located
         if (destroyed) return
         // Never reload over typing that has not been reported yet: that would be a conflict.
         watchFile(files, file, version => { void markIfModified().then(() => sync.externalChange(version)) }, watcher.signal)
@@ -289,9 +292,11 @@ export function createDocumentEngine(files: WorkspaceFiles, t: Translate, regist
       }
       window.addEventListener('message', onMessage)
 
-      const withdraw = register({
+      let withdraw: (() => void) | undefined
+      const announce = (file: string): (() => void) => register({
         sessionId: binding.sessionId,
         path: binding.path,
+        file,
         ready,
         read: async (from, to) => request({ type: 'read', from, to }) as Promise<DocumentRead>,
         edit: async (operations, track) => {
@@ -301,9 +306,11 @@ export function createDocumentEngine(files: WorkspaceFiles, t: Translate, regist
           return { ...result, saved: sync.status.kind === 'clean', status: sync.status.kind }
         },
       })
+      // When it cannot be located it cannot be read either: `open` reports that.
+      located.then((file) => { if (!destroyed) withdraw = announce(file.path) }, () => {})
 
       const cleanup = (): void => {
-        withdraw()
+        withdraw?.()
         destroyed = true
         clearTimeout(timer)
         clearTimeout(slowTimer)
