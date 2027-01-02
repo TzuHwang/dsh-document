@@ -1,0 +1,16 @@
+{
+  "name": "dsh-document-smoke-move",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Smoke-test fixture: moves the open sessions to another directory, as DSH's worktree plugin does.",
+  "type": "module",
+  "main": "host.js",
+  "exports": {
+    ".": "./host.js",
+    "./package.json": "./package.json"
+  },
+  "files": ["host.js", "cordis.patch.yml"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" }
+  }
+}
