@@ -1,3 +1,0 @@
-# Lets esbuild install its platform binary (pnpm blocks install scripts by default).
-allowBuilds:
-  esbuild: true
