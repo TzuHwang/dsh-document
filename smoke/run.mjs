@@ -108,7 +108,7 @@ dsh(['--profile', 'smoke', '--from-default-profile', 'web', '--dump-config'], { 
 // As a user installs it: the template's packages top level, then this project.
 dsh(['plugin', '--profile', 'smoke', 'add',
   ...['core', 'text', 'layout-main', 'context'].map(dir => posix(join(template, 'packages', dir))),
-  posix(root)])
+  posix(root), posix(join(root, 'smoke', 'fixtures', 'move-session'))])
 
 // A local stand-in for the model API: records what the AI is sent, calls the document tools on cue.
 const llm = await startMockLlm()
@@ -168,7 +168,7 @@ try {
 
   server = await boot()
   // These routes write files and reach the user's documents: no credentials, no access.
-  for (const [route, method] of [['editor', 'GET'], ['write', 'POST'], ['agent', 'GET'], ['agent/reply', 'POST']]) {
+  for (const [route, method] of [['editor', 'GET'], ['locate', 'GET'], ['write', 'POST'], ['agent', 'GET'], ['agent/reply', 'POST']]) {
     const { status } = await fetch(new URL(`/dsh-document/${route}`, server.url), { method, ...method === 'POST' ? { body: '{}' } : {} })
     check(`a request without credentials is refused: ${route}`, status === 401 || status === 403, status)
   }
@@ -357,6 +357,35 @@ try {
 
   await openFromFiles('notes.md')
   check('a text file still opens in the template\'s text editor', await eventually(async () => (await frames.locator('.cm-line').count()) > 2))
+
+  // ---- a session moved to another directory (a worktree): its documents are the ones there ----
+  const worktree = join(temp, 'worktree')
+  mkdirSync(worktree)
+  copyFileSync(join(root, 'smoke', 'fixtures', 'sample.docx'), join(worktree, 'sample.docx'))
+  const movedText = () => diskText(join('..', '..', '..', 'worktree', 'sample.docx'))
+  await openFromFiles('sample.docx')
+  check('moved: sample.docx is open before the move', await eventually(async () => (await state()) === 'ready', 60_000))
+  await typeInDocument(' typed-before-move')
+  const moved = await page.evaluate(async directory => (await fetch('/dsh-document-smoke/move', { method: 'POST', body: directory })).status, worktree)
+  check('moved: the session works in another directory', moved === 200, moved)
+  await typeInDocument(' typed-while-open')
+  await page.keyboard.press('Control+s')
+  check('moved: a document open during the move still saves to its own file', await eventually(() =>
+    /typed-before-move.*typed-while-open/s.test(diskText('sample.docx')), 20_000) && (await sync()) === 'clean', [diskText('sample.docx'), await sync()])
+  check('moved: and not to the new directory', !movedText().includes('typed-'), movedText())
+  const original = diskBytes('sample.docx')
+  await page.getByTestId('dsh-editor-open-chat').click()
+  await sendFromChat('TRIGGER_DOC_EDIT')
+  check('moved: the AI is refused while that document holds the tab', await eventually(() => toolResult('of another directory open in its place'), 30_000), userTurns(llm.requests).at(-1))
+  const heldTab = center.locator('[role=tab]').filter({ hasText: 'sample.docx' })
+  await heldTab.getByRole('button').click()
+  check('moved: its tab closes', await eventually(async () => (await heldTab.count()) === 0))
+  await sendFromChat('TRIGGER_DOC_EDIT')
+  check('moved: the AI\'s edit is saved in the new directory', await eventually(() => movedText().includes('Rewritten by the AI'), 60_000), movedText())
+  await typeInDocument(' typed-after-move')
+  await page.keyboard.press('Control+s')
+  check('moved: so is what the user types', await eventually(() => movedText().includes('typed-after-move'), 20_000), movedText())
+  check('moved: the original project\'s document is untouched', diskBytes('sample.docx').equals(original))
 
   check('no uncaught page errors', errors.length === 0, errors)
 } catch (error) {

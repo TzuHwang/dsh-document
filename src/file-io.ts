@@ -3,7 +3,7 @@
  * change feed through DSH's `workspaceFiles` Remote, writes through this
  * plugin's save route.
  */
-import { WRITE_ROUTE, writeQuery } from './protocol.ts'
+import { LOCATE_ROUTE, WRITE_ROUTE, writeQuery } from './protocol.ts'
 import type { FileIO, WriteResult } from './sync.ts'
 
 /** One frame of `workspaceFiles.changes`. */
@@ -22,12 +22,22 @@ export interface WorkspaceFiles {
 
 export interface FileAddress {
   readonly sessionId: string
+  /** Absolute: what {@link locateFile} answered. */
   readonly path: string
 }
 
-export function fileIO(files: WorkspaceFiles, file: FileAddress): FileIO {
+/** The file a document's path names now; the document keeps it when its session moves to another directory. */
+export async function locateFile(sessionId: string, path: string): Promise<FileAddress> {
+  const response = await fetch(`${LOCATE_ROUTE.slice(1)}?${writeQuery({ sessionId, path })}`)
+  const body = await response.json().catch(() => ({})) as { file?: string; error?: string }
+  if (!response.ok || typeof body.file !== 'string') throw new Error(body.error ?? `HTTP ${response.status}`)
+  return { sessionId, path: body.file }
+}
+
+export function fileIO(files: WorkspaceFiles, located: Promise<FileAddress>): FileIO {
   return {
     async read() {
+      const file = await located
       const result = await files.readBytes(file.sessionId, file.path, {})
       if (!result.ok) {
         if (result.error.code === 'workspace-file/not-found') return undefined
@@ -37,6 +47,7 @@ export function fileIO(files: WorkspaceFiles, file: FileAddress): FileIO {
       return { bytes: result.value.data.slice(), version: result.value.version }
     },
     async write(bytes, expectedVersion): Promise<WriteResult> {
+      const file = await located
       let response: Response
       try {
         response = await fetch(`${WRITE_ROUTE.slice(1)}?${writeQuery({ ...file, version: expectedVersion })}`, {

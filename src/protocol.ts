@@ -19,12 +19,19 @@ export const THREAD_SCRIPT_ROUTE = '/dsh-document/thread.js'
  */
 export const WRITE_ROUTE = '/dsh-document/write'
 
+/**
+ * GET with a document's session and path ({@link writeQuery}): answers 200
+ * `{ file }`, the absolute path the document is read from, watched and saved
+ * to while it is open, also when its session moves to another directory.
+ */
+export const LOCATE_ROUTE = '/dsh-document/locate'
+
 /** Files above this are refused; matches workspaceFiles' default `maxFileBytes`. */
 export const MAX_WRITE_BYTES = 32 * 1024 * 1024
 
 export interface WriteTarget {
   readonly sessionId: string
-  /** Workspace-relative or absolute path; it must resolve inside the session's workspace. */
+  /** Workspace-relative or absolute path: inside the session's workspace, or a document it opened there. */
   readonly path: string
   /** Version last read; omitted for an unconditional write (recreating a deleted file, keeping "mine"). */
   readonly version?: string | undefined
@@ -68,6 +75,8 @@ export interface AgentRequest {
   readonly sessionId: string
   /** Workspace-relative, `/`-separated: as the session's file addresses carry it. */
   readonly path: string
+  /** The file `path` named on the host when the tool was called. */
+  readonly file: string
   readonly operation: AgentOperation
 }
 

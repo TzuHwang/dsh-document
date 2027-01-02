@@ -7,8 +7,8 @@
  * gets `SharedArrayBuffer` while DSH's page stays unisolated. Routes follow
  * DSH's open-in-app pattern: registered on `ctx.webServer`, authenticated by DSH
  * before the handler runs (`auth: 'required'`), and served only to the owner, not
- * to other peers DSH may admit. Saves are confined to the session's workspace and
- * guarded by the version the engine read (see write-bytes.ts).
+ * to other peers DSH may admit. Saves are confined to the session's workspace (and
+ * the documents it opened there, should it move: see workspace.ts) and guarded by the version the engine read (see write-bytes.ts).
  */
 import { readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -20,6 +20,7 @@ import {
   AGENT_ROUTE,
   EDITOR_ROUTE,
   EDITOR_SCRIPT_ROUTE,
+  LOCATE_ROUTE,
   MAX_WRITE_BYTES,
   THREAD_SCRIPT_ROUTE,
   WRITE_ROUTE,
@@ -27,11 +28,12 @@ import {
   type AgentReply,
   type EditorConfig,
 } from './protocol.ts'
-import { registerTools, type FsTarget, type ToolsHost } from './tools.ts'
+import { registerTools, type ToolsHost } from './tools.ts'
+import { OpenedFiles, OutsideWorkspaceError, SessionNotFoundError, type FsTarget } from './workspace.ts'
 import { StaleVersionError, replaceBytes } from './write-bytes.ts'
 
 export const name = 'dsh-document'
-export const inject = ['webServer', 'fs', 'sessions', 'sandboxPolicy', 'tools']
+export const inject = ['webServer', 'fs', 'workspaceFiles', 'tools']
 
 /**
  * Where the editor page loads LibreOffice and its helpers from (point them at
@@ -57,16 +59,16 @@ export const Config = z.object({
 // Host services, typed locally.
 interface HostContext extends ToolsHost {
   effect(factory: () => () => void, label?: string): () => void
-  get(name: string): unknown
   webServer: WebServer
-  fs: {
-    resolve(path: string, options?: { cwd?: string }): Promise<FsTarget>
-    contains(parent: FsTarget, child: FsTarget): boolean
+  fs: ToolsHost['fs'] & {
     stat(target: FsTarget): Promise<{ version: string; type: 'file' | 'directory' | 'other' } | undefined>
-    processPath(target: FsTarget): string
   }
-  sessions: { get(sessionId: string): { header?: { cwd?: string } } | undefined }
-  sandboxPolicy: { workspaceRoot: string }
+}
+
+/** Who DSH admitted; `signal` aborts when that login ends (the template's type leaves it out). */
+interface Peer {
+  readonly principal: { readonly kind: string }
+  readonly signal: AbortSignal
 }
 
 class HttpError extends Error {
@@ -93,19 +95,35 @@ async function readBody(req: IncomingMessage): Promise<Buffer> {
   return Buffer.concat(chunks)
 }
 
-/** The session's workspace root, live or persisted; mirrors workspaceFiles' own lookup. */
-async function workspaceRootOf(ctx: HostContext, sessionId: string): Promise<string> {
-  const live = ctx.sessions.get(sessionId)?.header
-  const stored = live === undefined
-    ? await (ctx.get('sessionPersistence') as { stat(id: string): Promise<{ header?: { cwd?: string } } | undefined> } | undefined)?.stat(sessionId)
-    : undefined
-  const header = live ?? stored?.header
-  if (header === undefined) throw new HttpError(404, 'session-not-found')
-  return header.cwd ?? ctx.sandboxPolicy.workspaceRoot
+function sendError(res: ServerResponse, error: unknown, fallback: string): void {
+  if (error instanceof HttpError) sendJson(res, error.status, { error: error.message })
+  else if (error instanceof SessionNotFoundError) sendJson(res, 404, { error: 'session-not-found' })
+  else if (error instanceof OutsideWorkspaceError) sendJson(res, 403, { error: 'outside-workspace' })
+  else if (error instanceof StaleVersionError) sendJson(res, 409, { error: 'stale' })
+  else {
+    const code = (error as { code?: unknown } | null)?.code
+    sendJson(res, 500, { error: typeof code === 'string' ? code : fallback })
+  }
+}
+
+/** GET a document's file: see LOCATE_ROUTE in protocol.ts. */
+export async function locateDocument(opened: OpenedFiles, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  if (req.method !== 'GET') {
+    res.setHeader('allow', 'GET')
+    sendJson(res, 405, { error: 'method-not-allowed' })
+    return
+  }
+  try {
+    const request = parseWriteQuery(new URL(req.url ?? '', 'http://host').search)
+    if (request === undefined) throw new HttpError(400, 'bad-request')
+    sendJson(res, 200, { file: await opened.open(request.sessionId, request.path) })
+  } catch (error) {
+    sendError(res, error, 'locate-failed')
+  }
 }
 
 /** POST the file's bytes: see WRITE_ROUTE in protocol.ts. */
-async function save(ctx: HostContext, req: IncomingMessage, res: ServerResponse): Promise<void> {
+export async function save(ctx: Pick<HostContext, 'fs'>, opened: OpenedFiles, req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (req.method !== 'POST') {
     res.setHeader('allow', 'POST')
     sendJson(res, 405, { error: 'method-not-allowed' })
@@ -115,20 +133,12 @@ async function save(ctx: HostContext, req: IncomingMessage, res: ServerResponse)
     const request = parseWriteQuery(new URL(req.url ?? '', 'http://host').search)
     if (request === undefined) throw new HttpError(400, 'bad-request')
     const data = await readBody(req)
-    const workspaceRoot = await workspaceRootOf(ctx, request.sessionId)
-    const root = await ctx.fs.resolve(workspaceRoot)
-    const target = await ctx.fs.resolve(request.path, { cwd: workspaceRoot })
-    if (!ctx.fs.contains(root, target)) throw new HttpError(403, 'outside-workspace')
+    const target = await opened.writable(request.sessionId, request.path)
     const info = await ctx.fs.stat(target)
     if (info !== undefined && info.type !== 'file') throw new HttpError(400, 'not-a-file')
     sendJson(res, 200, { version: await replaceBytes(ctx.fs, target, data, request.version) })
   } catch (error) {
-    if (error instanceof HttpError) sendJson(res, error.status, { error: error.message })
-    else if (error instanceof StaleVersionError) sendJson(res, 409, { error: 'stale' })
-    else {
-      const code = (error as { code?: unknown } | null)?.code
-      sendJson(res, 500, { error: typeof code === 'string' ? code : 'write-failed' })
-    }
+    sendError(res, error, 'write-failed')
   }
 }
 
@@ -154,7 +164,7 @@ function editorPage(config: EditorConfig): string {
 
 export function apply(ctx: HostContext, config: Config): void {
   /** A route DSH authenticates, served only to the owner. */
-  const register = (path: string, handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>): void => {
+  const register = (path: string, handler: (req: IncomingMessage, res: ServerResponse, peer: Peer) => Promise<void>): void => {
     ctx.effect(() => ctx.webServer.register({
       kind: 'exact',
       auth: 'required',
@@ -165,7 +175,7 @@ export function apply(ctx: HostContext, config: Config): void {
           res.end()
           return
         }
-        await handler(req, res)
+        await handler(req, res, peer as Peer)
       },
     }), `dsh-document: ${path}`)
   }
@@ -194,19 +204,21 @@ export function apply(ctx: HostContext, config: Config): void {
     })
   }
 
-  register(WRITE_ROUTE, (req, res) => save(ctx, req, res))
+  const opened = new OpenedFiles(ctx)
+  register(LOCATE_ROUTE, (req, res) => locateDocument(opened, req, res))
+  register(WRITE_ROUTE, (req, res) => save(ctx, opened, req, res))
 
   // The AI's tools run in the user's open DSH page; this channel reaches it.
   const channel = new AgentChannel()
   ctx.effect(() => () => channel.dispose(), 'dsh-document: agent channel')
-  register(AGENT_ROUTE, async (req, res) => {
+  register(AGENT_ROUTE, async (req, res, peer) => {
     if (req.method !== 'GET') {
       res.statusCode = 405
       res.setHeader('allow', 'GET')
       res.end()
       return
     }
-    channel.connect(req, res)
+    channel.connect(req, res, peer.signal)
   })
   register(AGENT_REPLY_ROUTE, async (req, res) => {
     if (req.method !== 'POST') {

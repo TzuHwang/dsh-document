@@ -6,8 +6,9 @@
  */
 import { relative, sep } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { NoPageError, type AgentChannel } from './agent-channel.ts'
+import { NoPageError, type AgentChannel, type DocumentTarget } from './agent-channel.ts'
 import type { DocumentRead, EditOperation, EditResult } from './protocol.ts'
+import { OutsideWorkspaceError, locate, type WorkspaceHost } from './workspace.ts'
 
 /** Formats the tools take (LibreOffice Writer's). */
 const EXTENSIONS = ['doc', 'docx', 'odt']
@@ -15,14 +16,7 @@ const EXTENSIONS = ['doc', 'docx', 'odt']
 const CALL_TIMEOUT_MS = 180_000
 
 // Host services, typed locally.
-export interface FsTarget { readonly __target: unique symbol }
-export interface ToolsHost {
-  fs: {
-    resolve(path: string, options?: { cwd?: string }): Promise<FsTarget>
-    contains(parent: FsTarget, child: FsTarget): boolean
-    processPath(target: FsTarget): string
-  }
-  sandboxPolicy: { workspaceRoot: string }
+export interface ToolsHost extends WorkspaceHost {
   tools: { register(tool: unknown): () => void }
   effect(factory: () => () => void, label?: string): () => void
 }
@@ -32,21 +26,19 @@ interface ToolCall {
   readonly name: string
   readonly arguments: unknown
   readonly signal: AbortSignal
-  readonly agent?: { readonly session: { readonly id: string; readonly header: { readonly cwd?: string } } }
+  readonly agent?: { readonly session: { readonly id: string } }
 }
 
-/** A tool's argument `path`, as the session's file addresses carry it. */
-async function documentPath(host: ToolsHost, call: ToolCall, path: string): Promise<{ sessionId: string; path: string }> {
+/** A tool's argument `path`, relative to the session's current directory. */
+async function documentPath(host: ToolsHost, call: ToolCall, path: string): Promise<DocumentTarget> {
   const session = call.agent?.session
   if (session === undefined) throw new Error('this tool runs only in a session')
-  const workspaceRoot = session.header.cwd ?? host.sandboxPolicy.workspaceRoot
-  const root = await host.fs.resolve(workspaceRoot)
-  const target = await host.fs.resolve(path, { cwd: workspaceRoot })
-  if (!host.fs.contains(root, target)) throw new Error(`${path} is outside the session's workspace`)
-  const inWorkspace = relative(host.fs.processPath(root), host.fs.processPath(target)).split(sep).join('/')
+  const { root, file, inside } = await locate(host, session.id, path)
+  if (!inside) throw new OutsideWorkspaceError(`${path} is outside the session's workspace`)
+  const inWorkspace = relative(host.fs.processPath(root), file).split(sep).join('/')
   const extension = inWorkspace.slice(inWorkspace.lastIndexOf('.') + 1).toLowerCase()
   if (!EXTENSIONS.includes(extension)) throw new Error(`${path} is not a .doc, .docx or .odt document`)
-  return { sessionId: session.id, path: inWorkspace }
+  return { sessionId: session.id, path: inWorkspace, file }
 }
 
 /** Calls go to the user's open DSH page; say what to do when there is none. */
@@ -101,7 +93,7 @@ export function registerTools(host: ToolsHost, channel: AgentChannel, confirmEdi
     async execute(args, exec) {
       const call = exec as unknown as ToolCall
       const target = await documentPath(host, call, args.path)
-      const read = await channel.call(target.sessionId, target.path, { kind: 'read', from: args.from, to: args.to }, CALL_TIMEOUT_MS, call.signal).catch((error: unknown) => { throw explain(error) })
+      const read = await channel.call(target, { kind: 'read', from: args.from, to: args.to }, CALL_TIMEOUT_MS, call.signal).catch((error: unknown) => { throw explain(error) })
       return formatRead(target.path, read as DocumentRead)
     },
   })), 'dsh-document: document_read')
@@ -191,7 +183,7 @@ export function registerTools(host: ToolsHost, channel: AgentChannel, confirmEdi
       const target = await documentPath(host, call, args.path)
       const operations = args.operations as unknown as EditOperation[]
       const track = confirmEdits()
-      const result = await channel.call(target.sessionId, target.path, { kind: 'edit', operations, track }, CALL_TIMEOUT_MS, call.signal).catch((error: unknown) => { throw explain(error) }) as EditResult
+      const result = await channel.call(target, { kind: 'edit', operations, track }, CALL_TIMEOUT_MS, call.signal).catch((error: unknown) => { throw explain(error) }) as EditResult
       return [
         track
           ? `Edited ${target.path} as tracked changes, as one undo step, and saved it. The user reviews them in the editor and accepts or rejects each one:`

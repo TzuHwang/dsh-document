@@ -14,6 +14,9 @@ export class NoPageError extends Error {
   override readonly name = 'NoPageError'
 }
 
+/** The document a call is for; see {@link AgentRequest}. */
+export type DocumentTarget = Pick<AgentRequest, 'sessionId' | 'path' | 'file'>
+
 interface Pending {
   readonly resolve: (value: unknown) => void
   readonly reject: (error: Error) => void
@@ -33,8 +36,16 @@ export class AgentChannel {
     for (const page of this.pages.values()) page.write(': keepalive\n\n')
   }, KEEPALIVE_MS)
 
-  /** `GET`: hold the stream open for one page. */
-  connect(req: IncomingMessage, res: ServerResponse): void {
+  /**
+   * `GET`: hold the stream open for one page, until it closes or `login` aborts:
+   * DSH does not end open responses when a login is revoked.
+   */
+  connect(req: IncomingMessage, res: ServerResponse, login: AbortSignal): void {
+    if (login.aborted) {
+      res.statusCode = 401
+      res.end()
+      return
+    }
     res.writeHead(200, {
       'content-type': 'text/event-stream; charset=utf-8',
       'cache-control': 'no-cache, no-transform',
@@ -43,11 +54,18 @@ export class AgentChannel {
     const page = randomUUID()
     res.write(`event: page\ndata: ${page}\n\n`)
     this.pages.set(page, res)
-    req.on('close', () => {
-      this.pages.delete(page)
+    const revoked = (): void => {
+      drop()
+      res.end()
+    }
+    const drop = (): void => {
+      login.removeEventListener('abort', revoked)
+      if (!this.pages.delete(page)) return
       // A page gone mid-call does not serve it.
       for (const [id, call] of this.pending) this.unavailable(id, call, page)
-    })
+    }
+    login.addEventListener('abort', revoked, { once: true })
+    req.on('close', drop)
   }
 
   /** `POST`: one page's answer. */
@@ -60,12 +78,12 @@ export class AgentChannel {
   }
 
   /**
-   * Run `operation` on the document at `path` of `sessionId` in an open DSH page.
+   * Run `operation` on the document `target` in an open DSH page.
    * Rejects with {@link NoPageError} when no page can, and after `timeoutMs` without an answer.
    */
-  call(sessionId: string, path: string, operation: AgentOperation, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
+  call(target: DocumentTarget, operation: AgentOperation, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
     if (this.pages.size === 0) return Promise.reject(new NoPageError('no DSH page is open'))
-    const request: AgentRequest = { id: randomUUID(), sessionId, path, operation }
+    const request: AgentRequest = { id: randomUUID(), sessionId: target.sessionId, path: target.path, file: target.file, operation }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         const call = this.pending.get(request.id)
