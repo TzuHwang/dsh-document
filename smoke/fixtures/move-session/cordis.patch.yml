@@ -1,4 +1,0 @@
-# Smoke-test fixture, installed next to dsh-document by smoke/run.mjs.
-- insert:
-    - id: dsh-document-smoke-move
-      name: dsh-document-smoke-move
